@@ -121,6 +121,27 @@ async def test_batch_task_is_explicit_idempotent_submission(
 
 
 @pytest.mark.asyncio
+async def test_batch_task_is_blocked_in_research_mode_without_shared_budget(monkeypatch) -> None:
+    submitter = AsyncMock()
+    monkeypatch.setattr(tool_module, "get_subagent_batch_submitter", lambda: submitter)
+    runtime = _runtime()
+    runtime.context["research_mode"] = True
+
+    command = await tool_module.batch_task.coroutine(
+        runtime=runtime,
+        title="Research batch",
+        items=[BatchTaskItem(key="q1", prompt="Investigate")],
+        subagent_type="general-purpose",
+        tool_call_id="call-research",
+    )
+
+    message = _message(command)
+    assert message.status == "error"
+    assert "cannot share" in message.content
+    submitter.submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_batch_task_rejects_stale_standalone_thread_incarnation(
     monkeypatch,
 ) -> None:

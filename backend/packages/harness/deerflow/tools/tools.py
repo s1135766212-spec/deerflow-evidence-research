@@ -24,6 +24,7 @@ from deerflow.tools.builtins import (
     list_background_tasks,
     list_uploaded_files,
     present_file_tool,
+    research_update,
     review_skill_package,
     task_tool,
     view_image_tool,
@@ -174,6 +175,7 @@ def get_available_tools(
     extensions=None,
     chat_model: BaseChatModel | None = None,
     mcp_browser_user: str | None = None,
+    research_mode: bool = False,
 ) -> list[BaseTool]:
     """Get all available tools from config.
 
@@ -247,6 +249,8 @@ def get_available_tools(
         builtin_tools.extend((list_background_tasks, cancel_background_task))
     if include_upload_tool:
         builtin_tools.append(list_uploaded_files)
+    if research_mode:
+        builtin_tools.append(research_update)
     skill_evolution_config = getattr(config, "skill_evolution", None)
     if getattr(skill_evolution_config, "enabled", False):
         from deerflow.tools.skill_manage_tool import skill_manage_tool

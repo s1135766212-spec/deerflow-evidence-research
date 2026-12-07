@@ -7,6 +7,7 @@ from .inspect_run_status_tool import build_inspect_run_status_tool
 from .list_uploaded_files_tool import list_uploaded_files
 from .present_file_tool import present_file_tool
 from .review_skill_package_tool import review_skill_package
+from .research_update_tool import research_update
 from .setup_agent_tool import setup_agent
 from .task_tool import task_tool
 from .update_agent_tool import update_agent
@@ -18,6 +19,7 @@ __all__ = [
     "present_file_tool",
     "present_shared_artifact",
     "review_skill_package",
+    "research_update",
     "ask_clarification_tool",
     "build_inspect_run_status_tool",
     "view_image_tool",

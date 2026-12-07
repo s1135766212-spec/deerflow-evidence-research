@@ -410,4 +410,5 @@ class TestThreadStateAnnotations:
             "tool_artifacts",
             "tool_artifact_processed",
             "task_notes",
+            "research_plan",
         }

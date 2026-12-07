@@ -1024,7 +1024,7 @@ def test_task_tool_emits_running_and_completed_events(monkeypatch):
     # by SubagentExecutor and injected as conversation items (Codex pattern).
     assert captured["executor_kwargs"]["config"].system_prompt == "Base system prompt"
 
-    get_available_tools.assert_called_once_with(model_name="ark-model", groups=None, subagent_enabled=False, include_upload_tool=True)
+    get_available_tools.assert_called_once_with(model_name="ark-model", groups=None, subagent_enabled=False, include_upload_tool=True, research_mode=False)
 
     event_types = [e["type"] for e in events]
     assert event_types == ["task_started", "task_running", "task_running", "task_completed"]
@@ -1035,6 +1035,51 @@ def test_task_tool_emits_running_and_completed_events(monkeypatch):
     assert events[0]["description"] == "collect diagnostics"
     assert events[0]["model_name"] == "ark-model"
     assert events[-1]["result"] == "all done"
+
+
+def test_task_tool_dispatch_initializes_budget_shared_with_child_guard(monkeypatch):
+    """The real task entrypoint creates one budget that a child guard reuses."""
+    from deerflow.agents.middlewares.research_round_guard import ResearchRoundGuardMiddleware
+    from deerflow.agents.research_workflow import create_research_plan
+    from deerflow.runtime.context_keys import RESEARCH_BUDGET_CONTEXT_KEY
+
+    config = _make_subagent_config()
+    runtime = _make_runtime()
+    runtime.context["research_mode"] = True
+    runtime.context["research_max_rounds"] = 1
+    runtime.state["research_plan"] = create_research_plan(["Q"], max_rounds=1)
+    captured = {}
+
+    class DummyExecutor:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def execute_async(self, prompt, task_id=None):
+            return "execution-research"
+
+    monkeypatch.setattr(task_tool_module, "SubagentStatus", FakeSubagentStatus)
+    monkeypatch.setattr(task_tool_module, "SubagentExecutor", DummyExecutor)
+    monkeypatch.setattr(task_tool_module, "get_subagent_config", lambda _name, **_kwargs: config)
+    monkeypatch.setattr(task_tool_module, "get_background_task_result", lambda _: _make_result(FakeSubagentStatus.COMPLETED, result="child done"))
+    monkeypatch.setattr(task_tool_module, "get_stream_writer", lambda: (lambda _payload: None))
+    monkeypatch.setattr(task_tool_module.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr("deerflow.tools.get_available_tools", lambda **_kwargs: [])
+
+    output = _run_task_tool(runtime=runtime, prompt="delegate research", subagent_type="general-purpose", tool_call_id="research-task")
+    assert _task_tool_message(output).content == "Task Succeeded. Result: child done"
+    budget = captured["research_budget"]
+    assert output.update["research_plan"]["round"] == budget.used
+    assert budget is runtime.context[RESEARCH_BUDGET_CONTEXT_KEY]
+    assert captured["research_mode"] is True
+
+    child_request = SimpleNamespace(
+        runtime=SimpleNamespace(context={RESEARCH_BUDGET_CONTEXT_KEY: budget, "research_mode": True}, state={}),
+        state={"research_plan": runtime.state["research_plan"]},
+        tool_call={"name": "web_fetch", "id": "child-fetch"},
+    )
+    allowed = ResearchRoundGuardMiddleware._run_and_record(child_request, lambda request: ToolMessage(content="saved", name="web_fetch", tool_call_id=request.tool_call["id"]))
+    assert allowed.update["messages"][0].content == "saved"
+    assert budget.used == 1
 
 
 def test_task_tool_emits_cumulative_usage_on_running_event(monkeypatch):
@@ -1264,7 +1309,7 @@ def test_task_tool_propagates_tool_groups_to_subagent(monkeypatch, mcp_plugins):
     assert _task_tool_message(output).content == "Task Succeeded. Result: done"
     assert captured["uploaded_files"] == []
     # The key assertion: groups should be propagated from parent metadata
-    get_available_tools.assert_called_once_with(model_name="ark-model", groups=parent_tool_groups, subagent_enabled=False, include_upload_tool=True, **({"mcp_plugins": mcp_plugins} if mcp_plugins is not None else {}))
+    get_available_tools.assert_called_once_with(model_name="ark-model", groups=parent_tool_groups, subagent_enabled=False, include_upload_tool=True, research_mode=False, **({"mcp_plugins": mcp_plugins} if mcp_plugins is not None else {}))
 
 
 def test_task_tool_uses_subagent_model_override_for_tool_loading(monkeypatch):
@@ -1318,6 +1363,7 @@ def test_task_tool_uses_subagent_model_override_for_tool_loading(monkeypatch):
         groups=None,
         subagent_enabled=False,
         include_upload_tool=False,
+        research_mode=False,
     )
 
 
@@ -1442,7 +1488,7 @@ def test_task_tool_no_tool_groups_passes_none(monkeypatch):
 
     assert _task_tool_message(output).content == "Task Succeeded. Result: ok"
     # No tool_groups in metadata → groups=None (default behavior preserved)
-    get_available_tools.assert_called_once_with(model_name="ark-model", groups=None, subagent_enabled=False, include_upload_tool=False)
+    get_available_tools.assert_called_once_with(model_name="ark-model", groups=None, subagent_enabled=False, include_upload_tool=False, research_mode=False)
 
 
 def test_task_tool_runtime_none_passes_groups_none(monkeypatch):
@@ -1487,6 +1533,7 @@ def test_task_tool_runtime_none_passes_groups_none(monkeypatch):
         groups=None,
         subagent_enabled=False,
         include_upload_tool=False,
+        research_mode=False,
         app_config=fallback_app_config,
     )
 

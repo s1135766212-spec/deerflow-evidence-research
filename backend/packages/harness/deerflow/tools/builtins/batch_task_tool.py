@@ -26,6 +26,7 @@ from deerflow.mcp_scope import (
     runtime_thread_incarnation,
 )
 from deerflow.runtime.user_context import resolve_runtime_user_id
+from deerflow.runtime.context_keys import RESEARCH_BUDGET_CONTEXT_KEY
 from deerflow.subagents.batch_runtime import (
     BatchItemInput,
     BatchSubmitRequest,
@@ -211,6 +212,16 @@ async def batch_task(
         return _result(tool_call_id, content="Batch item keys must be unique.", error=True)
 
     context = runtime.context if runtime is not None and isinstance(runtime.context, dict) else {}
+    # Durable batch workers run outside the parent graph and cannot safely
+    # share the in-memory ResearchBudget. Refuse this path in research mode
+    # instead of silently creating an independent budget that could bypass the
+    # run's network-call limit.
+    if context.get("research_mode") is True and context.get(RESEARCH_BUDGET_CONTEXT_KEY) is None:
+        return _result(
+            tool_call_id,
+            content="Durable batch delegation is unavailable in evidence research mode because it cannot share the run's network-call budget. Use task delegation instead.",
+            error=True,
+        )
     if context.get(THREAD_INCARNATION_METADATA_GUARD_KEY) is True:
         runtime_thread_incarnation(runtime)
     metadata = runtime.config.get("metadata", {}) if runtime is not None else {}

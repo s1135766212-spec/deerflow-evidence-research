@@ -406,6 +406,14 @@ export function buildRunContext({
       ([key]) => key !== "conversation_references",
     ),
   );
+  const requestedRounds = extraContext?.research_max_rounds;
+  const researchRounds =
+    typeof requestedRounds === "number" && Number.isInteger(requestedRounds)
+      ? requestedRounds
+      : typeof settings.research_max_rounds === "number" &&
+          Number.isInteger(settings.research_max_rounds)
+        ? settings.research_max_rounds
+        : 6;
   return {
     ...extraContext,
     ...ownedSettings,
@@ -418,6 +426,10 @@ export function buildRunContext({
     thinking_enabled: settings.mode !== "flash",
     is_plan_mode: settings.mode === "pro" || settings.mode === "ultra",
     subagent_enabled: settings.mode === "ultra",
+    // Always send these fields so a reused checkpoint cannot silently enable
+    // research mode when the composer is switched off.
+    research_mode: settings.research_mode === true,
+    research_max_rounds: Math.max(1, Math.min(20, researchRounds)),
     reasoning_effort:
       settings.reasoning_effort ??
       (settings.mode === "ultra"

@@ -41,6 +41,7 @@ from deerflow.knowledge_scope import KNOWLEDGE_SCOPE_RUNTIME_KEY, execution_scop
 from deerflow.mcp_scope import THREAD_INCARNATION_CONTEXT_KEY
 from deerflow.models import create_chat_model
 from deerflow.runtime.runs.stream_cleanup import close_agent_stream
+from deerflow.runtime.context_keys import RESEARCH_BUDGET_CONTEXT_KEY
 from deerflow.runtime.user_context import DEFAULT_USER_ID
 from deerflow.skills.types import Skill
 from deerflow.subagents.capacity import (
@@ -1008,6 +1009,9 @@ class SubagentExecutor:
         input_gate: Any | None = None,
         agent_mcp_authority: Any | None = None,
         principal_resolver: Callable[[], Awaitable[Principal]] | None = None,
+        research_mode: bool = False,
+        research_plan: dict[str, Any] | None = None,
+        research_budget: Any | None = None,
     ):
         """Initialize the executor.
 
@@ -1128,6 +1132,9 @@ class SubagentExecutor:
         self.tool_promotion_recorder = tool_promotion_recorder
         self.tool_progress_recorder = tool_progress_recorder
         self.approval_runtime = approval_runtime
+        self.research_mode = research_mode
+        self.research_plan = deepcopy(research_plan) if research_plan is not None else None
+        self.research_budget = research_budget
 
         self._base_tools = _filter_tools(
             tools,
@@ -1244,6 +1251,7 @@ class SubagentExecutor:
             "agent_name": self.config.name,
             "available_skills": self._available_skill_names,
             "user_id": self.user_id or DEFAULT_USER_ID,
+            "research_mode": self.research_mode,
         }
         if extensions is not None:
             middleware_kwargs["extensions"] = extensions
@@ -1769,6 +1777,8 @@ class SubagentExecutor:
         state: dict[str, Any] = {
             "messages": messages,
         }
+        if self.research_mode and self.research_plan is not None:
+            state["research_plan"] = deepcopy(self.research_plan)
 
         # Pass through the parent runtime state that tools need. Each child
         # receives fresh containers so graph writes never mutate the snapshot
@@ -2064,6 +2074,9 @@ class SubagentExecutor:
             if self.knowledge_scope is not None:
                 context[KNOWLEDGE_SCOPE_RUNTIME_KEY] = dict(self.knowledge_scope)
             context["is_subagent"] = True
+            context["research_mode"] = self.research_mode
+            if self.research_budget is not None:
+                context[RESEARCH_BUDGET_CONTEXT_KEY] = self.research_budget
             if self.approval_runtime is not None:
                 context["__tool_approval_runtime"] = self.approval_runtime
                 context["tool_approval_mode"] = self.approval_runtime.mode
@@ -2315,6 +2328,9 @@ class SubagentExecutor:
             # stream teardown, including cancellation and hard-timeout cleanup.
             if collector is not None:
                 result.update_token_usage_records(collector.snapshot_records())
+                clear_pending_measurements = getattr(collector, "clear_pending_measurements", None)
+                if callable(clear_pending_measurements):
+                    clear_pending_measurements()
 
             async def cleanup_execution() -> None:
                 if execution_context is not None:

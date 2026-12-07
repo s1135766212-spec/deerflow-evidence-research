@@ -1,7 +1,10 @@
 """Tests for SubagentTokenCollector callback handler."""
 
+from copy import deepcopy
 from unittest.mock import MagicMock
 from uuid import uuid4
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from deerflow.subagents.token_collector import SubagentTokenCollector
 
@@ -39,6 +42,82 @@ def _make_llm_response_from_usages(usages):
 
 
 class TestSubagentTokenCollector:
+    def test_collects_request_categories_using_shared_journal_measurement(self):
+        collector = SubagentTokenCollector(caller="subagent:test")
+        run_id = uuid4()
+        messages = [[SystemMessage(content="sys"), HumanMessage(content="user"), AIMessage(content="assistant"), ToolMessage(content="tool", tool_call_id="call-1")]]
+        collector.on_chat_model_start(
+            {},
+            messages,
+            run_id=run_id,
+            invocation_params={"tools": [{"name": "search", "description": "desc"}]},
+        )
+        collector.on_llm_end(_make_llm_response("Hi", usage={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}), run_id=run_id)
+
+        record = collector.snapshot_records()[0]
+        assert record["system_chars"] == len("sys")
+        assert record["user_chars"] == len("user")
+        assert record["assistant_chars"] == len("assistant")
+        assert record["tool_chars"] == len("tool")
+        assert record["tool_definition_chars"] > 0
+        assert record["unclassified_chars"] == 0
+
+    def test_interleaved_runs_keep_request_measurements_paired(self):
+        collector = SubagentTokenCollector(caller="subagent:test")
+        first, second = uuid4(), uuid4()
+        collector.on_chat_model_start({}, [[HumanMessage(content="first")]], run_id=first)
+        collector.on_chat_model_start({}, [[HumanMessage(content="second-longer")]], run_id=second)
+        collector.on_llm_end(_make_llm_response("B", usage={"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}), run_id=second)
+        collector.on_llm_end(_make_llm_response("A", usage={"input_tokens": 4, "output_tokens": 1, "total_tokens": 5}), run_id=first)
+
+        records = {record["source_run_id"]: record for record in collector.snapshot_records()}
+        assert records[str(first)]["user_chars"] == len("first")
+        assert records[str(second)]["user_chars"] == len("second-longer")
+
+    def test_missing_start_records_unavailable_category_fields(self):
+        collector = SubagentTokenCollector(caller="subagent:test")
+        collector.on_llm_end(_make_llm_response("Hi", usage={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}), run_id=uuid4())
+
+        record = collector.snapshot_records()[0]
+        assert all(record[field] is None for field in ("system_chars", "user_chars", "assistant_chars", "tool_chars", "tool_definition_chars"))
+        assert record["unclassified_chars"] is None
+        assert record["unclassified_message_count"] is None
+
+    def test_measurement_failure_is_fail_soft_and_request_is_unchanged(self, monkeypatch):
+        collector = SubagentTokenCollector(caller="subagent:test")
+        run_id = uuid4()
+        messages = [[SystemMessage(content="sys"), HumanMessage(content="user")]]
+        invocation_params = {"tools": [{"name": "search", "parameters": {"type": "object"}}]}
+        messages_before = deepcopy(messages)
+        invocation_before = deepcopy(invocation_params)
+
+        def raise_measurement(*args, **kwargs):
+            raise RuntimeError("measurement failure")
+
+        monkeypatch.setattr(
+            "deerflow.subagents.token_collector._rendered_request_size",
+            raise_measurement,
+        )
+        collector.on_chat_model_start(
+            {},
+            messages,
+            run_id=run_id,
+            invocation_params=invocation_params,
+        )
+        collector.on_llm_end(
+            _make_llm_response(
+                "Hi",
+                usage={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+            ),
+            run_id=run_id,
+        )
+
+        record = collector.snapshot_records()[0]
+        assert record["system_chars"] is None
+        assert record["user_chars"] is None
+        assert messages == messages_before
+        assert invocation_params == invocation_before
+
     def test_collects_usage_from_response(self):
         collector = SubagentTokenCollector(caller="subagent:test")
         usage = {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150}

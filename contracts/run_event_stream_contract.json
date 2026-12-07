@@ -265,6 +265,41 @@
       "metadata_schema": {"type": "object", "additionalProperties": true}
     },
     {
+      "event_type": "llm.context.measurement",
+      "category": "context",
+      "producer": "RunJournal.record_external_llm_usage_records() for an external model call",
+      "content_schema": {"type": "object", "additionalProperties": false},
+      "metadata_schema": {
+        "type": "object",
+        "required": ["source_run_id", "caller", "caller_category"],
+        "properties": {
+          "source_run_id": {"type": "string", "minLength": 1},
+          "caller": {"type": "string"},
+          "caller_category": {"enum": ["lead_agent", "middleware", "subagent", "fallback", "other"]},
+          "provider": {"type": ["string", "null"]},
+          "model": {"type": ["string", "null"]},
+          "system_chars": {"type": ["integer", "null"], "minimum": 0},
+          "user_chars": {"type": ["integer", "null"], "minimum": 0},
+          "assistant_chars": {"type": ["integer", "null"], "minimum": 0},
+          "tool_chars": {"type": ["integer", "null"], "minimum": 0},
+          "tool_definition_chars": {"type": ["integer", "null"], "minimum": 0},
+          "unclassified_chars": {"type": ["integer", "null"], "minimum": 0},
+          "unclassified_message_count": {"type": ["integer", "null"], "minimum": 0},
+          "request_chars": {"type": ["integer", "null"], "minimum": 0},
+          "request_message_chars": {"type": ["integer", "null"], "minimum": 0},
+          "request_tools_chars": {"type": ["integer", "null"], "minimum": 0},
+          "request_message_count": {"type": ["integer", "null"], "minimum": 0},
+          "request_started_at": {"type": ["string", "null"]},
+          "llm_call_index": {"type": ["integer", "null"], "minimum": 1},
+          "input_tokens": {"type": ["integer", "null"], "minimum": 0},
+          "output_tokens": {"type": ["integer", "null"], "minimum": 0},
+          "total_tokens": {"type": ["integer", "null"], "minimum": 0},
+          "cache_read_tokens": {"type": ["integer", "null"], "minimum": 0}
+        },
+        "additionalProperties": false
+      }
+    },
+    {
       "event_type": "subagent.start",
       "category": "subagent",
       "producer": "subagent_run_event(task_started)",

@@ -31,13 +31,14 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, ToolMessage, messages_from_dict
+from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage, messages_from_dict
 from langgraph.types import Command
 
 from deerflow.agents.human_input import read_human_input_response
 from deerflow.agents.middlewares.skill_usage import MAX_SKILL_SNAPSHOT_CHARS, SKILL_USAGES_KEY
 from deerflow.runtime.events.catalog import (
     LLM_AI_RESPONSE_EVENT,
+    LLM_CONTEXT_MEASUREMENT_EVENT,
     LLM_ERROR_EVENT,
     LLM_HUMAN_INPUT_EVENT,
     LLM_TOOL_RESULT_EVENT,
@@ -62,6 +63,15 @@ _LEGACY_SUMMARY_MESSAGE_NAME = "summary"
 _WRITE_SETTLE_TIMEOUT_SECONDS = 5.0
 _PERSISTED_HIDDEN_HUMAN_INPUT_RESPONSE_SOURCES = frozenset({"ask_clarification", "sandbox_network"})
 _MAX_RUN_SKILL_SNAPSHOTS = 64
+_REQUEST_CATEGORY_FIELDS = (
+    "system_chars",
+    "user_chars",
+    "assistant_chars",
+    "tool_chars",
+    "tool_definition_chars",
+    "unclassified_chars",
+    "unclassified_message_count",
+)
 
 
 def _content_chars(content: Any) -> int:
@@ -96,13 +106,40 @@ def _rendered_request_size(messages: Sequence[Sequence[BaseMessage]], invocation
     """
     message_chars = 0
     message_count = 0
+    category_chars = {
+        "system_chars": 0,
+        "user_chars": 0,
+        "assistant_chars": 0,
+        "tool_chars": 0,
+        "unclassified_chars": 0,
+    }
+    unclassified_message_count = 0
     for batch in messages:
         for message in batch:
             message_count += 1
-            message_chars += _content_chars(getattr(message, "content", ""))
+            content_chars = _content_chars(getattr(message, "content", ""))
+            message_chars += content_chars
             tool_calls = getattr(message, "tool_calls", None)
             if tool_calls:
-                message_chars += _content_chars(tool_calls)
+                tool_call_chars = _content_chars(tool_calls)
+                message_chars += tool_call_chars
+            else:
+                tool_call_chars = 0
+
+            if isinstance(message, SystemMessage):
+                category_chars["system_chars"] += content_chars
+            elif isinstance(message, HumanMessage):
+                category_chars["user_chars"] += content_chars
+            elif isinstance(message, AIMessage):
+                category_chars["assistant_chars"] += content_chars + tool_call_chars
+            elif isinstance(message, ToolMessage):
+                category_chars["tool_chars"] += content_chars
+            else:
+                # Unknown message types are observable rather than silently
+                # assigned to a known category. Their content still remains in
+                # the legacy request_message_chars total.
+                category_chars["unclassified_chars"] += content_chars + tool_call_chars
+                unclassified_message_count += 1
     tools = invocation_params.get("tools") if isinstance(invocation_params, Mapping) else None
     tools_chars = _content_chars(tools) if tools else None
     return {
@@ -110,6 +147,9 @@ def _rendered_request_size(messages: Sequence[Sequence[BaseMessage]], invocation
         "request_message_chars": message_chars,
         "request_tools_chars": tools_chars,
         "request_message_count": message_count,
+        **category_chars,
+        "tool_definition_chars": _content_chars(tools) if tools else 0,
+        "unclassified_message_count": unclassified_message_count,
     }
 
 
@@ -762,6 +802,10 @@ class RunJournal(BaseCallbackHandler):
                 "input_tokens": usage.get("input_tokens"),
                 "output_tokens": usage.get("output_tokens"),
                 "total_tokens": usage.get("total_tokens"),
+                # Category fields are always present. A missing start callback
+                # (or a fail-soft measurement error) is represented by None,
+                # never by a fabricated zero.
+                **{field: start.get(field) for field in _REQUEST_CATEGORY_FIELDS},
                 **{k: v for k, v in start.items() if k.startswith("request_")},
             }
         except Exception:
@@ -1564,6 +1608,26 @@ class RunJournal(BaseCallbackHandler):
             self._total_tokens += total_tk
 
             caller = str(record.get("caller", ""))
+            self._put(
+                event_type=LLM_CONTEXT_MEASUREMENT_EVENT.event_type,
+                category=LLM_CONTEXT_MEASUREMENT_EVENT.category,
+                content={},
+                metadata={
+                    "source_run_id": source_id,
+                    "caller": caller,
+                    "caller_category": _llm_caller_category(caller, error_fallback=False),
+                    "provider": record.get("provider"),
+                    "model": record.get("model_name"),
+                    **{field: record.get(field) for field in _REQUEST_CATEGORY_FIELDS},
+                    **{field: record.get(field) for field in ("request_chars", "request_message_chars", "request_tools_chars", "request_message_count")},
+                    "request_started_at": record.get("request_started_at"),
+                    "llm_call_index": record.get("llm_call_index"),
+                    "input_tokens": record.get("input_tokens"),
+                    "output_tokens": record.get("output_tokens"),
+                    "total_tokens": record.get("total_tokens"),
+                    "cache_read_tokens": record.get("cache_read_tokens"),
+                },
+            )
             if caller.startswith("subagent:"):
                 self._subagent_tokens += total_tk
             elif caller.startswith("middleware:"):

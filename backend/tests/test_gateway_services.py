@@ -2123,6 +2123,44 @@ def test_build_run_config_dual_write_matches_merge_run_context_overrides_shape()
     assert via_assistant_id["context"]["agent_name"] == via_context["context"]["agent_name"]
 
 
+def test_subagent_enabled_request_overrides_stale_checkpoint_context():
+    """A new Ultra run must not inherit a previous run's disabled flag."""
+    from app.gateway.services import merge_run_context_overrides
+
+    config = {
+        "configurable": {"subagent_enabled": False},
+        "context": {"subagent_enabled": False},
+    }
+
+    merge_run_context_overrides(config, {"subagent_enabled": True})
+
+    assert config["configurable"]["subagent_enabled"] is True
+    assert config["context"]["subagent_enabled"] is True
+
+
+def test_research_mode_request_overrides_stale_checkpoint_context():
+    from app.gateway.services import merge_run_context_overrides
+
+    config = {"configurable": {"research_mode": True}, "context": {"research_mode": True}}
+    merge_run_context_overrides(config, {"research_mode": False})
+
+    assert config["configurable"]["research_mode"] is False
+    assert config["context"]["research_mode"] is False
+
+
+def test_research_max_rounds_request_overrides_stale_checkpoint_context():
+    from app.gateway.services import merge_run_context_overrides
+
+    config = {
+        "configurable": {"research_max_rounds": 2},
+        "context": {"research_max_rounds": 2},
+    }
+    merge_run_context_overrides(config, {"research_max_rounds": 6})
+
+    assert config["configurable"]["research_max_rounds"] == 6
+    assert config["context"]["research_max_rounds"] == 6
+
+
 def test_interaction_policy_context_override_is_internal_only():
     """Client-supplied interaction policy must be dropped because it controls
     whether the lead agent exposes ``ask_clarification``."""

@@ -8,7 +8,6 @@ import time
 import uuid
 from contextvars import ContextVar
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
@@ -19,8 +18,16 @@ from langgraph.config import get_stream_writer
 from langgraph.types import Command
 
 from deerflow.agents.middlewares.receipt_verification import verify_receipt_citations
+from deerflow.agents.research_workflow import ResearchBudget
 from deerflow.authz.principal import normalize_authz_attributes
 from deerflow.community.ragflow.sources import cited_source_artifact
+from deerflow.community.web_evidence import (
+    render_evidence_appendix,
+    render_model_evidence_index,
+    cited_web_evidence_artifact,
+    validate_evidence_citations,
+    web_evidence_artifacts_from_messages,
+)
 from deerflow.config import get_app_config
 from deerflow.extensions import resolve_run_extensions
 from deerflow.knowledge_scope import KNOWLEDGE_SCOPE_RUNTIME_KEY, execution_scope
@@ -31,6 +38,7 @@ from deerflow.mcp_scope import (
 )
 from deerflow.models.selection import authorize_selected_model
 from deerflow.runtime.user_context import resolve_runtime_user_id
+from deerflow.runtime.context_keys import RESEARCH_BUDGET_CONTEXT_KEY
 from deerflow.sandbox.security import LOCAL_BASH_SUBAGENT_DISABLED_MESSAGE, is_host_bash_allowed
 from deerflow.subagents import SubagentExecutor, get_available_subagent_names, get_subagent_config
 from deerflow.subagents.acceptance_checks import check_acceptance_criteria, render_acceptance_section
@@ -812,6 +820,31 @@ def _task_result_command(
         # text; metadata carries the structured verdict for the ledger/judge.
         content = f"{content}\n\n{render_acceptance_section(acceptance_verdict)}"
     artifact = cited_source_artifact(source_messages or [], content, include_omissions=True)
+    web_verdict = validate_evidence_citations(content, web_evidence_artifacts_from_messages(source_messages or []))
+    forwarded_web = cited_web_evidence_artifact(
+        source_messages or [],
+        content,
+        include_uncited=not bool(web_verdict["cited"]),
+    )
+    if forwarded_web is not None:
+        if artifact is None:
+            artifact = {"web_evidence": forwarded_web}
+        else:
+            artifact = {**artifact, "web_evidence": forwarded_web}
+    if not web_verdict["cited"]:
+        # A child may have fetched durable evidence but summarized it without
+        # repeating every ID. Preserve those snapshots and expose their IDs to
+        # the parent instead of silently dropping the evidence chain.
+        uncited_web = forwarded_web
+        if uncited_web is not None:
+            if artifact is None:
+                artifact = {"web_evidence": uncited_web}
+            else:
+                artifact = {**artifact, "web_evidence": uncited_web}
+            for source in uncited_web.get("sources", []):
+                content = f"{content}\n\n{render_model_evidence_index(source)}"
+    if web_verdict["cited"]:
+        content = f"{content}\n\n{render_evidence_appendix(web_verdict)}"
     if knowledge_sources:
         from deerflow.knowledge.sources import forward_sources
 
@@ -972,9 +1005,30 @@ async def task_tool(
 
     parent_context = getattr(runtime, "context", None)
     parent_context = parent_context if isinstance(parent_context, dict) else {}
+    research_mode = parent_context.get("research_mode") is True
+    research_plan = runtime.state.get("research_plan") if research_mode and isinstance(getattr(runtime, "state", None), dict) else None
+    if research_mode:
+        research_budget = parent_context.get(RESEARCH_BUDGET_CONTEXT_KEY)
+        if not isinstance(research_budget, ResearchBudget):
+            raw_max_rounds = research_plan.get("max_rounds", parent_context.get("research_max_rounds", 2)) if isinstance(research_plan, dict) else parent_context.get("research_max_rounds", 2)
+            try:
+                max_rounds = int(raw_max_rounds)
+            except (TypeError, ValueError):
+                max_rounds = 2
+            used = int(research_plan.get("round", 0)) if isinstance(research_plan, dict) else 0
+            research_budget = ResearchBudget(max(1, min(max_rounds, 20)), used=used)
+            parent_context[RESEARCH_BUDGET_CONTEXT_KEY] = research_budget
+    else:
+        research_budget = None
     input_control = run_input_control(parent_context)
     input_gate = input_control.child(tool_call_id) if input_control is not None else None
-    result_command = partial(_task_result_command, message_id=input_gate.result_id) if input_gate is not None else _task_result_command
+
+    def result_command(**kwargs: Any) -> Command:
+        command = _task_result_command(message_id=input_gate.result_id if input_gate is not None else None, **kwargs)
+        latest_plan = runtime.state.get("research_plan") if research_mode and isinstance(getattr(runtime, "state", None), dict) else research_plan
+        if research_mode and isinstance(latest_plan, dict) and isinstance(research_budget, ResearchBudget):
+            command.update["research_plan"] = {**latest_plan, "round": max(int(latest_plan.get("round", 0)), research_budget.used)}
+        return command
     runtime_app_config = _get_runtime_app_config(runtime)
     metadata: dict = runtime.config.get("metadata", {}) if runtime is not None else {}
     allowed_subagents = metadata.get("allowed_subagents")
@@ -1130,6 +1184,10 @@ async def task_tool(
         "groups": parent_tool_groups,
         "subagent_enabled": False,
         "include_upload_tool": upload_state_available,
+        # Child execution receives the guard and inherited plan below, but
+        # research_update remains parent-owned so status writes cannot be lost
+        # in a child-local state copy.
+        "research_mode": False,
     }
     if metadata.get("mcp_plugins") is not None:
         available_tools_kwargs["mcp_plugins"] = metadata["mcp_plugins"]
@@ -1171,6 +1229,9 @@ async def task_tool(
         # only a framework-owned pointer note, so criterion text can never gain
         # system-channel authority over framework instructions.
         "acceptance_criteria": acceptance_criteria,
+        "research_mode": research_mode,
+        "research_plan": research_plan,
+        "research_budget": research_budget,
     }
     approval_runtime = parent_context.get("__tool_approval_runtime")
     if approval_runtime is not None:

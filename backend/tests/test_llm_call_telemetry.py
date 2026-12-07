@@ -8,12 +8,16 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 
 from deerflow.agents.middlewares.summarization_middleware import DeerFlowSummarizationMiddleware
 from deerflow.runtime.events.store.memory import MemoryRunEventStore
 from deerflow.runtime.journal import RunJournal
+
+
+class UnknownMessage(BaseMessage):
+    type: str = "unknown"
 
 
 def _response(*, usage=None, response_metadata=None, additional_kwargs=None) -> LLMResult:
@@ -60,6 +64,98 @@ async def test_normal_call_records_telemetry_and_rendered_request_size():
     assert meta["request_tools_chars"] > 0
     assert meta["request_chars"] == meta["request_message_chars"] + meta["request_tools_chars"]
     assert event["thread_id"] == "t1" and event["run_id"] == "r1" and event["created_at"]
+
+
+@pytest.mark.anyio
+async def test_request_telemetry_counts_mutually_exclusive_message_categories():
+    store = MemoryRunEventStore()
+    journal = RunJournal("r1", "t1", store, flush_threshold=100)
+    rid = uuid4()
+    messages = [
+        [
+            SystemMessage(content=[{"role": "system"}]),
+            HumanMessage(content=[{"text": "user"}]),
+            AIMessage(content="assistant", tool_calls=[{"name": "search", "args": {"query": "q"}, "id": "call-1"}]),
+            ToolMessage(content="tool", tool_call_id="call-1"),
+            UnknownMessage(content="unknown"),
+        ]
+    ]
+    invocation_params = {
+        "tools": [{"name": "search", "description": "desc", "parameters": {"type": "object"}}]
+    }
+    journal.on_chat_model_start({}, messages, run_id=rid, tags=["lead_agent"], invocation_params=invocation_params)
+    journal.on_llm_end(_response(usage={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}), run_id=rid, tags=["lead_agent"])
+
+    (event,) = await _events(journal, store, "llm.ai.response")
+    meta = event["metadata"]
+    assert meta["system_chars"] == len("role") + len("system")
+    assert meta["user_chars"] == len("text") + len("user")
+    assert meta["assistant_chars"] > len("assistant")
+    assert meta["tool_chars"] == len("tool")
+    assert meta["tool_definition_chars"] > 0
+    assert meta["unclassified_chars"] == len("unknown")
+    assert meta["unclassified_message_count"] == 1
+    assert meta["request_message_chars"] == (
+        meta["system_chars"] + meta["user_chars"] + meta["assistant_chars"] + meta["tool_chars"] + meta["unclassified_chars"]
+    )
+
+
+@pytest.mark.anyio
+async def test_missing_start_marks_category_sizes_unavailable():
+    store = MemoryRunEventStore()
+    journal = RunJournal("r1", "t1", store, flush_threshold=100)
+    journal.on_llm_end(_response(usage={"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}), run_id=uuid4(), tags=["lead_agent"])
+
+    (event,) = await _events(journal, store, "llm.ai.response")
+    meta = event["metadata"]
+    assert all(meta[field] is None for field in ("system_chars", "user_chars", "assistant_chars", "tool_chars", "tool_definition_chars"))
+    assert meta["unclassified_chars"] is None
+    assert meta["unclassified_message_count"] is None
+
+
+@pytest.mark.anyio
+async def test_unknown_message_type_is_not_silently_dropped():
+    store = MemoryRunEventStore()
+    journal = RunJournal("r1", "t1", store, flush_threshold=100)
+    rid = uuid4()
+    journal.on_chat_model_start({}, [[UnknownMessage(content="opaque")]], run_id=rid, tags=["lead_agent"])
+    journal.on_llm_end(_response(), run_id=rid, tags=["lead_agent"])
+
+    (event,) = await _events(journal, store, "llm.ai.response")
+    meta = event["metadata"]
+    assert meta["unclassified_chars"] == len("opaque")
+    assert meta["unclassified_message_count"] == 1
+
+
+@pytest.mark.anyio
+async def test_usage_and_cache_fields_are_preserved_without_double_counting():
+    store = MemoryRunEventStore()
+    journal = RunJournal("r1", "t1", store, flush_threshold=100)
+    rid = uuid4()
+    usage = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12, "input_token_details": {"cache_read": 7}}
+    journal.on_chat_model_start({}, [[HumanMessage(content="question")]], run_id=rid, tags=["lead_agent"])
+    journal.on_llm_end(_response(usage=usage, response_metadata={"model_name": "model-x"}), run_id=rid, tags=["lead_agent"])
+
+    (event,) = await _events(journal, store, "llm.ai.response")
+    assert event["metadata"]["usage"] == usage
+    completion = journal.get_completion_data()
+    assert completion["total_input_tokens"] == 10
+    assert completion["total_tokens"] == 12
+    assert completion["token_usage_by_model"]["model-x"]["cache_read_tokens"] == 7
+
+
+@pytest.mark.anyio
+async def test_request_measurement_does_not_mutate_messages_or_tools():
+    store = MemoryRunEventStore()
+    journal = RunJournal("r1", "t1", store, flush_threshold=100)
+    rid = uuid4()
+    messages = [[SystemMessage(content="sys"), HumanMessage(content="question")]]
+    invocation_params = {"tools": [{"name": "search", "description": "d"}]}
+    messages_before = deepcopy(messages[0][0].model_dump()), deepcopy(messages[0][1].model_dump())
+    tools_before = deepcopy(invocation_params["tools"])
+    journal.on_chat_model_start({}, messages, run_id=rid, tags=["lead_agent"], invocation_params=invocation_params)
+    assert (messages[0][0].model_dump(), messages[0][1].model_dump()) == messages_before
+    assert invocation_params["tools"] == tools_before
 
 
 @pytest.mark.anyio
@@ -232,6 +328,26 @@ async def test_telemetry_metadata_round_trips_through_db_store(tmp_path):
         journal.on_chat_model_start({}, [[HumanMessage(content="abc")]], run_id=err_id, tags=["middleware:title"])
         journal.on_llm_error(RuntimeError("boom"), run_id=err_id, tags=["middleware:title"])
         journal.record_middleware("summarize", name="DeerFlowSummarizationMiddleware", hook="before_model", action="summary_result", changes={"noop": False})
+        journal.record_external_llm_usage_records(
+            [
+                {
+                    "source_run_id": "child-call-1",
+                    "caller": "subagent:research",
+                    "provider": "deepseek",
+                    "model_name": "child-model",
+                    "input_tokens": 4,
+                    "output_tokens": 2,
+                    "total_tokens": 6,
+                    "system_chars": 3,
+                    "user_chars": 4,
+                    "assistant_chars": 5,
+                    "tool_chars": 6,
+                    "tool_definition_chars": 7,
+                    "unclassified_chars": 0,
+                    "unclassified_message_count": 0,
+                }
+            ]
+        )
         await journal.flush()
 
         events = await store.list_events("t1", "r1")
@@ -239,9 +355,15 @@ async def test_telemetry_metadata_round_trips_through_db_store(tmp_path):
         ai = by_type["llm.ai.response"]["metadata"]
         assert ai["langchain_run_id"] == str(ok_id) and ai["provider"] == "anthropic" and ai["stop_reason"] == "end_turn"
         assert ai["input_tokens"] == 2 and ai["request_chars"] == len("hello")
+        assert ai["system_chars"] == 0 and ai["user_chars"] == len("hello")
+        assert ai["assistant_chars"] == 0 and ai["tool_chars"] == 0 and ai["tool_definition_chars"] == 0
         err = by_type["llm.error"]["metadata"]
         assert err["status"] == "error" and err["caller_category"] == "middleware" and err["request_chars"] == 3
         assert by_type["middleware:summarize"]["content"]["changes"] == {"noop": False}
+        child = by_type["llm.context.measurement"]["metadata"]
+        assert child["source_run_id"] == "child-call-1" and child["caller_category"] == "subagent"
+        assert child["provider"] == "deepseek"
+        assert child["system_chars"] == 3 and child["tool_definition_chars"] == 7
     finally:
         await close_engine()
 

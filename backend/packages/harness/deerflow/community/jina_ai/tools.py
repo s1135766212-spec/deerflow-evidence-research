@@ -4,6 +4,7 @@ from langchain.tools import tool
 
 from deerflow.community.jina_ai.jina_client import JinaClient, JinaHTTPFailure
 from deerflow.community.url_safety import validate_hosted_fetch_url
+from deerflow.community.web_evidence import build_web_evidence, extract_target_excerpt, render_model_evidence_index
 from deerflow.config import get_app_config
 from deerflow.utils.readability import ReadabilityExtractor
 
@@ -43,7 +44,11 @@ def _coerce_proxy(value: object) -> str | None:
 
 
 @tool("web_fetch", parse_docstring=True, response_format="content_and_artifact")
-async def web_fetch_tool(url: str) -> tuple[str, dict | None]:
+async def web_fetch_tool(
+    url: str,
+    section: str | None = None,
+    keyword: str | None = None,
+) -> tuple[str, dict | None]:
     """Fetch the contents of a web page at a given URL.
     Only fetch EXACT URLs that have been provided directly by the user or have been returned in results from the web_search and web_fetch tools.
     This tool can NOT access content that requires authentication, such as private Google Docs or pages behind login walls.
@@ -52,6 +57,8 @@ async def web_fetch_tool(url: str) -> tuple[str, dict | None]:
 
     Args:
         url: The URL to fetch the contents of.
+        section: Optional exact Markdown heading whose body should be fetched from the complete page.
+        keyword: Optional keyword around which to return a bounded excerpt when section is not supplied.
     """
     url_error = validate_hosted_fetch_url(url)
     if url_error:
@@ -78,4 +85,22 @@ async def web_fetch_tool(url: str) -> tuple[str, dict | None]:
     if html_content.startswith("Error:"):
         return html_content, None
     article = await asyncio.to_thread(readability_extractor.extract_article, html_content, url=url)
-    return article.to_markdown()[:4096], None
+    full_content = article.to_markdown()
+    content, extraction = extract_target_excerpt(full_content, section=section, keyword=keyword, max_chars=4096)
+    if not extraction.get("matched"):
+        target = section or keyword or "requested target"
+        return f"Requested web_fetch target not found: {target}", {
+            "web_evidence": {
+                "version": 1,
+                "source_type": "web_fetch",
+                "url": url,
+                "title": article.title or url,
+                "extraction": extraction,
+                "evidence": [],
+            }
+        }
+    # The persisted snapshot is the exact selected text; evidence offsets are
+    # relative to this snapshot, while extraction.source_start/end refer to the
+    # complete provider text before selection.
+    evidence = build_web_evidence(url, article.title, content, extraction=extraction)
+    return content + render_model_evidence_index(evidence), {"web_evidence": evidence}

@@ -2618,6 +2618,42 @@ class TestCallerBucketing:
 class TestExternalUsageRecords:
     """Tests for record_external_llm_usage_records."""
 
+    @pytest.mark.anyio
+    async def test_external_context_measurement_is_persisted_and_deduplicated(self, journal_setup):
+        j, store = journal_setup
+        record = {
+            "source_run_id": "child-call-1",
+            "caller": "subagent:research",
+            "provider": "deepseek",
+            "model_name": "child-model",
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "total_tokens": 120,
+            "system_chars": 10,
+            "user_chars": 8,
+            "assistant_chars": 30,
+            "tool_chars": 12,
+            "tool_definition_chars": 40,
+            "unclassified_chars": 0,
+            "unclassified_message_count": 0,
+            "request_chars": 100,
+            "request_message_chars": 60,
+            "request_tools_chars": 40,
+            "request_message_count": 4,
+        }
+        j.record_external_llm_usage_records([record])
+        j.record_external_llm_usage_records([record])
+        await j.flush()
+
+        events = await store.list_events("t1", "r1", event_types=["llm.context.measurement"])
+        assert len(events) == 1
+        assert events[0]["metadata"]["source_run_id"] == "child-call-1"
+        assert events[0]["metadata"]["caller_category"] == "subagent"
+        assert events[0]["metadata"]["provider"] == "deepseek"
+        assert events[0]["metadata"]["system_chars"] == 10
+        assert events[0]["metadata"]["tool_definition_chars"] == 40
+        assert j._subagent_tokens == 120
+
     def test_records_added_to_subagent_bucket(self, journal_setup):
         j, _ = journal_setup
         records = [

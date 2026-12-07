@@ -63,6 +63,7 @@ LLM_HUMAN_INPUT_EVENT = RunEventDefinition("llm.human.input", "message")
 LLM_AI_RESPONSE_EVENT = RunEventDefinition("llm.ai.response", "message")
 LLM_TOOL_RESULT_EVENT = RunEventDefinition("llm.tool.result", "message")
 LLM_ERROR_EVENT = RunEventDefinition("llm.error", "trace")
+LLM_CONTEXT_MEASUREMENT_EVENT = RunEventDefinition("llm.context.measurement", "context")
 MEMORY_CONTEXT_EVENT = RunEventDefinition("context:memory", "context")
 
 SUBAGENT_START_EVENT = RunEventDefinition("subagent.start", "subagent")
@@ -104,6 +105,7 @@ JOURNAL_RUN_EVENT_DEFINITIONS = (
     LLM_AI_RESPONSE_EVENT,
     LLM_TOOL_RESULT_EVENT,
     LLM_ERROR_EVENT,
+    LLM_CONTEXT_MEASUREMENT_EVENT,
     MEMORY_CONTEXT_EVENT,
 )
 

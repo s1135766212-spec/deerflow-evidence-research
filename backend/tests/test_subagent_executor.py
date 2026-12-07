@@ -163,6 +163,7 @@ def _setup_executor_classes():
     original_sandbox_provider = sys.modules.get("deerflow.sandbox.sandbox_provider")
     original_sandbox_overwrite = sys.modules.get("deerflow.sandbox.overwrite")
     original_sandbox_prewarm = sys.modules.get("deerflow.sandbox.prewarm")
+    original_lead_agent = sys.modules.get("deerflow.agents.lead_agent.agent")
 
     # Preload real executor dependencies before replacing their parent packages
     # with cycle-breaking test doubles. Keeping the concrete leaf modules in
@@ -180,7 +181,7 @@ def _setup_executor_classes():
         "deerflow.sandbox.local.local_sandbox",
     ):
         importlib.import_module(module_name)
-    for module_name in ("deerflow.models.factory", "deerflow.models.openai_codex_provider", "deerflow.agents.assembly_descriptor"):
+    for module_name in ("deerflow.models.factory", "deerflow.models.openai_codex_provider", "deerflow.agents.assembly_descriptor", "deerflow.agents.lead_agent.agent"):
         importlib.import_module(module_name)
 
     # Remove mocked executor if exists (from conftest.py)
@@ -269,6 +270,10 @@ def _setup_executor_classes():
         sys.modules["deerflow.sandbox.prewarm"] = original_sandbox_prewarm
     else:
         sys.modules.pop("deerflow.sandbox.prewarm", None)
+    if original_lead_agent is not None:
+        sys.modules["deerflow.agents.lead_agent.agent"] = original_lead_agent
+    else:
+        sys.modules.pop("deerflow.agents.lead_agent.agent", None)
 
 
 def _async_create_agent_double(agent):
@@ -589,6 +594,7 @@ class TestAgentConstruction:
             "available_skills": set(),
             "user_id": "default",
             "authorization_provider": provider,
+            "research_mode": False,
         }
         assert captured["agent"]["model"] is model
         assert captured["agent"]["middleware"] is middlewares

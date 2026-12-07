@@ -1207,6 +1207,8 @@ _CONTEXT_CONFIGURABLE_KEYS: frozenset[str] = frozenset(
         "max_concurrent_subagents",
         "max_total_subagents",
         "agent_name",
+        "research_mode",
+        "research_max_rounds",
         "is_bootstrap",
     }
 )
@@ -1379,9 +1381,18 @@ def merge_run_context_overrides(config: dict[str, Any], context: Mapping[str, An
     for key in keys:
         if key in context:
             if isinstance(configurable, dict):
-                configurable.setdefault(key, context[key])
+                # Per-run capability switches must override stale checkpoint
+                # values. In particular, an Ultra request can follow a prior
+                # run with subagent_enabled=False on the same thread.
+                if key in {"subagent_enabled", "research_mode", "research_max_rounds"}:
+                    configurable[key] = context[key]
+                else:
+                    configurable.setdefault(key, context[key])
             if isinstance(runtime_context, dict):
-                runtime_context.setdefault(key, context[key])
+                if key in {"subagent_enabled", "research_mode", "research_max_rounds"}:
+                    runtime_context[key] = context[key]
+                else:
+                    runtime_context.setdefault(key, context[key])
     # Explicit choices belong to this run, never to checkpoint defaults. Model
     # use is authorized against the authenticated identity during assembly and
     # again at child dispatch; these fields grant no additional permissions.

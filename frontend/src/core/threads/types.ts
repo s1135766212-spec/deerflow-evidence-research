@@ -91,6 +91,10 @@ export interface AgentThreadContext extends Record<string, unknown> {
   thinking_enabled: boolean;
   is_plan_mode: boolean;
   subagent_enabled: boolean;
+  /** Enables the evidence-driven research workflow for this run. */
+  research_mode?: boolean;
+  /** Maximum number of web calls allowed by the research workflow. */
+  research_max_rounds?: number;
   reasoning_effort?: ReasoningEffortValue;
   tool_approval_mode?: "ask" | "auto" | "full";
   agent_name?: string;

@@ -320,6 +320,24 @@ async def test_run_journal_observed_events_exactly_match_its_catalog():
     journal.on_chain_error(ValueError("run failed"), run_id=uuid4())
     journal.on_chain_end({"messages": []}, run_id=root_run_id, parent_run_id=None)
     journal.record_memory_context(content_sha256="a" * 64)
+    journal.record_external_llm_usage_records(
+        [
+            {
+                "source_run_id": "child-call-1",
+                "caller": "subagent:research",
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "total_tokens": 2,
+                "system_chars": 1,
+                "user_chars": 1,
+                "assistant_chars": 1,
+                "tool_chars": 1,
+                "tool_definition_chars": 1,
+                "unclassified_chars": 0,
+                "unclassified_message_count": 0,
+            }
+        ]
+    )
     await journal.flush()
 
     events = await store.list_events("thread-1", "run-1")

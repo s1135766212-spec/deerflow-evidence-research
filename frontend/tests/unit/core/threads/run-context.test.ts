@@ -48,6 +48,80 @@ describe("buildRunContext", () => {
     expect(context.model_name).toBe("gemma4");
     expect(context.subagent_model_name).toBe("child-choice");
   });
+
+  it("always sends explicit research settings without changing mode controls", () => {
+    const disabled = buildRunContext({
+      settings,
+      threadId: "t-1",
+      extraContext: { research_mode: false, research_max_rounds: 99 },
+    });
+    expect(disabled.research_mode).toBe(false);
+    expect(disabled.research_max_rounds).toBe(20);
+    expect(disabled.subagent_enabled).toBe(false);
+    expect(disabled.thinking_enabled).toBe(true);
+    expect(disabled.is_plan_mode).toBe(true);
+
+    const enabled = buildRunContext({
+      settings: {
+        ...settings,
+        mode: "ultra",
+        research_mode: true,
+        research_max_rounds: 6,
+      },
+      threadId: "t-1",
+    });
+    expect(enabled.research_mode).toBe(true);
+    expect(enabled.research_max_rounds).toBe(6);
+    expect(enabled.subagent_enabled).toBe(true);
+    expect(enabled.thinking_enabled).toBe(true);
+    expect(enabled.is_plan_mode).toBe(true);
+  });
+
+  it("normalizes invalid research limits to the supported default", () => {
+    expect(
+      buildRunContext({
+        settings: { ...settings, research_mode: true, research_max_rounds: 0 },
+        threadId: "t-1",
+      }).research_max_rounds,
+    ).toBe(1);
+    expect(
+      buildRunContext({
+        settings: {
+          ...settings,
+          research_mode: true,
+          research_max_rounds: Number.NaN,
+        },
+        threadId: "t-1",
+      }).research_max_rounds,
+    ).toBe(6);
+  });
+
+  it("uses the request limit before saved settings without changing them", () => {
+    const saved = { ...settings, research_mode: true, research_max_rounds: 8 };
+    expect(
+      buildRunContext({
+        settings: saved,
+        threadId: "t",
+        extraContext: { research_max_rounds: 3 },
+      }).research_max_rounds,
+    ).toBe(3);
+    expect(
+      buildRunContext({ settings: saved, threadId: "t" }).research_max_rounds,
+    ).toBe(8);
+    for (const invalid of [null, Number.NaN, "4"]) {
+      expect(
+        buildRunContext({
+          settings: saved,
+          threadId: "t",
+          extraContext: { research_max_rounds: invalid },
+        }).research_max_rounds,
+      ).toBe(8);
+    }
+    expect(saved.research_max_rounds).toBe(8);
+    expect(
+      buildRunContext({ settings, threadId: "t" }).research_max_rounds,
+    ).toBe(6);
+  });
   it("sends attached references as a plain string[] under context.conversation_references", () => {
     const context = buildRunContext({
       settings,

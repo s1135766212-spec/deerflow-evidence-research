@@ -759,6 +759,11 @@ def build_middlewares(
     middlewares.append(ModelContentCompatibilityMiddleware())
 
     # Inject custom middlewares before ClarificationMiddleware
+    runtime_cfg = config.get("configurable", config) if isinstance(config, dict) else {}
+    if isinstance(runtime_cfg, Mapping) and runtime_cfg.get("research_mode"):
+        from deerflow.agents.middlewares.research_round_guard import ResearchRoundGuardMiddleware
+
+        middlewares.append(ResearchRoundGuardMiddleware())
     if custom_middlewares:
         middlewares.extend(custom_middlewares)
 
@@ -1041,6 +1046,7 @@ def _assemble_lead_agent(
 
     requested_model_name: str | None = cfg.get("model_name") or cfg.get("model")
     is_plan_mode = cfg.get("is_plan_mode", False)
+    research_mode = bool(cfg.get("research_mode", False))
     requested_subagent_enabled = cfg.get("subagent_enabled", False)
     subagent_execution_capacity = configured_subagent_max_running()
     max_concurrent_subagents = effective_subagent_concurrency(
@@ -1409,6 +1415,7 @@ def _assemble_lead_agent(
         groups=agent_config.tool_groups if agent_config else None,
         mcp_plugins=getattr(agent_config, "mcp_plugins", None),
         subagent_enabled=subagent_enabled,
+        research_mode=research_mode,
         include_conversation_reader=callable(cfg.get(CONVERSATION_READER_CONTEXT_KEY)) and not bool(cfg.get("is_subagent")),
         **({"mcp_browser_user": runtime_context[MCP_BROWSER_USER_CONTEXT_KEY]} if isinstance(runtime_context, Mapping) and runtime_context.get(MCP_BROWSER_USER_CONTEXT_KEY) and not cfg.get("is_subagent") else {}),
         **({"scheduler_capability": scheduler_capability} if scheduler_capability is not None else {}),

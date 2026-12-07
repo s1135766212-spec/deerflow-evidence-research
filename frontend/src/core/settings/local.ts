@@ -16,6 +16,8 @@ export const DEFAULT_LOCAL_SETTINGS: LocalSettings = {
     model_name: undefined,
     mode: undefined,
     reasoning_effort: undefined,
+    research_mode: false,
+    research_max_rounds: 6,
   },
 };
 
@@ -87,6 +89,8 @@ export interface LocalSettings {
     tool_approval_mode?: "ask" | "auto" | "full";
     mode: "flash" | "thinking" | "pro" | "ultra" | undefined;
     reasoning_effort?: ReasoningEffortValue;
+    research_mode?: boolean;
+    research_max_rounds?: number;
   };
 }
 

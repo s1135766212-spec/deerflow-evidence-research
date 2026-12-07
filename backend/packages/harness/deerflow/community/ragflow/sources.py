@@ -5,6 +5,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from deerflow.community.web_evidence import cited_web_evidence_artifact
+
 
 def _clean_citation_fragments(summary: str) -> str:
     """Keep complete shared links; remove orphaned or truncated destinations."""
@@ -125,9 +127,20 @@ def cited_source_artifact(messages: list[dict[str, Any]], content: str, *, inclu
             remaining -= len(text)
     # Another captured result may carry a source previously omitted by a child.
     omitted_ids.difference_update(sources)
+    web_evidence = cited_web_evidence_artifact(messages, content)
+    result: dict[str, Any] = {}
     if include_omissions and (sources or omitted_ids):
-        return {"knowledge_sources": {"version": 1, "sources": list(sources.values()), "omitted_source_ids": sorted(omitted_ids), "omitted_count": len(omitted_ids)}}
-    return {"knowledge_sources": {"version": 1, "sources": list(sources.values())}} if sources else None
+        result["knowledge_sources"] = {
+            "version": 1,
+            "sources": list(sources.values()),
+            "omitted_source_ids": sorted(omitted_ids),
+            "omitted_count": len(omitted_ids),
+        }
+    elif sources:
+        result["knowledge_sources"] = {"version": 1, "sources": list(sources.values())}
+    if web_evidence is not None:
+        result["web_evidence"] = web_evidence
+    return result or None
 
 
 def durable_source_artifact(messages: list[dict[str, Any]], content: str, *, max_chars: int) -> dict[str, Any] | None:
@@ -141,8 +154,10 @@ def durable_source_artifact(messages: list[dict[str, Any]], content: str, *, max
     artifact = cited_source_artifact(messages, content, include_omissions=True)
     if artifact is None:
         return None
-    candidates = artifact["knowledge_sources"]["sources"]
-    payload = {"version": 1, "sources": [], "omitted_count": len(candidates) + artifact["knowledge_sources"]["omitted_count"]}
+    knowledge_payload = artifact.get("knowledge_sources")
+    candidates = knowledge_payload.get("sources", []) if isinstance(knowledge_payload, dict) else []
+    inherited_omitted = knowledge_payload.get("omitted_count", 0) if isinstance(knowledge_payload, dict) else 0
+    payload = {"version": 1, "sources": [], "omitted_count": len(candidates) + inherited_omitted}
     # Reserve the largest omission counter and the complete JSON envelope.
     remaining = max_chars - len(json.dumps({"knowledge_sources": payload}, ensure_ascii=False))
     if remaining < 0:
@@ -167,4 +182,10 @@ def durable_source_artifact(messages: list[dict[str, Any]], content: str, *, max
         payload["sources"].append(record)
         remaining -= cost
         payload["omitted_count"] -= 1
-    return {"knowledge_sources": payload}
+    result: dict[str, Any] = {"knowledge_sources": payload}
+    web_payload = artifact.get("web_evidence")
+    if isinstance(web_payload, dict):
+        encoded = json.dumps(web_payload, ensure_ascii=False)
+        if len(encoded) <= remaining:
+            result["web_evidence"] = web_payload
+    return result

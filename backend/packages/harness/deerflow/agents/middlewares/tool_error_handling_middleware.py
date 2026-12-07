@@ -657,6 +657,7 @@ def build_subagent_runtime_middlewares(
     skill_authorization=None,
     extensions=None,
     skill_storage: SkillStorage | None = None,
+    research_mode: bool = False,
 ) -> list[AgentMiddleware]:
     """Middlewares shared by subagent runtime before subagent-only middlewares.
 
@@ -693,6 +694,10 @@ def build_subagent_runtime_middlewares(
         user_id=user_id,
         skill_storage=skill_storage,
     )
+    if research_mode:
+        from deerflow.agents.middlewares.research_round_guard import ResearchRoundGuardMiddleware
+
+        middlewares.append(ResearchRoundGuardMiddleware())
 
     # Enabled/configured skills are discoverable metadata, not authority over
     # the tool set. Slash activation or a completed SKILL.md read loads the

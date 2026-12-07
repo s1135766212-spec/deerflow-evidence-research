@@ -387,7 +387,8 @@ async def test_web_fetch_tool_preserves_jina_http_failure_status(install_jina_fe
         assert "JINA_API_KEY" in message.content
         assert message.content == await web_fetch_tool.ainvoke({"url": url})
     if http_status == 200:
-        assert message.artifact is None
+        assert message.artifact is not None
+        assert message.artifact["web_evidence"]["source_type"] == "web_fetch"
         assert "401 AuthenticationRequiredError explained" in message.content
 
 
@@ -437,6 +438,52 @@ async def test_web_fetch_tool_returns_markdown_on_success(monkeypatch):
     result = await web_fetch_tool.ainvoke("https://example.com")
     assert "Hello world" in result
     assert not result.startswith("Error:")
+
+
+@pytest.mark.anyio
+async def test_web_fetch_targeted_section_can_reach_content_after_legacy_limit(monkeypatch):
+    async def mock_crawl(self, url, **kwargs):
+        return "<html><body><p>placeholder</p></body></html>"
+
+    class Article:
+        title = "Targeted"
+
+        def to_markdown(self):
+            return "Intro\n" + ("filler\n" * 700) + "## Running in threads\nTarget definition.\n## Next\nOther."
+
+    mock_config = MagicMock()
+    mock_config.get_tool_config.return_value = None
+    monkeypatch.setattr("deerflow.community.jina_ai.tools.get_app_config", lambda: mock_config)
+    monkeypatch.setattr(JinaClient, "crawl", mock_crawl)
+    monkeypatch.setattr("deerflow.community.jina_ai.tools.readability_extractor.extract_article", lambda *args, **kwargs: Article())
+
+    content, artifact = await web_fetch_tool.coroutine(url="https://example.com", section="Running in threads")
+
+    assert "Target definition." in content
+    assert artifact["web_evidence"]["extraction"]["source_start"] > 4096
+
+
+@pytest.mark.anyio
+async def test_web_fetch_targeted_section_missing_is_explicit(monkeypatch):
+    async def mock_crawl(self, url, **kwargs):
+        return "<html><body><p>placeholder</p></body></html>"
+
+    class Article:
+        title = "Contents"
+
+        def to_markdown(self):
+            return "# Contents\n- [Running in threads](#running-in-threads)\n\n## Other\nBody."
+
+    mock_config = MagicMock()
+    mock_config.get_tool_config.return_value = None
+    monkeypatch.setattr("deerflow.community.jina_ai.tools.get_app_config", lambda: mock_config)
+    monkeypatch.setattr(JinaClient, "crawl", mock_crawl)
+    monkeypatch.setattr("deerflow.community.jina_ai.tools.readability_extractor.extract_article", lambda *args, **kwargs: Article())
+
+    content, artifact = await web_fetch_tool.coroutine(url="https://example.com", section="Running in threads")
+
+    assert "target not found" in content
+    assert artifact["web_evidence"]["evidence"] == []
 
 
 @pytest.mark.anyio

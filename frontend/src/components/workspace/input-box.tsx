@@ -69,6 +69,8 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { fetch } from "@/core/api/fetcher";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { getBackendBaseURL } from "@/core/config";
@@ -432,6 +434,12 @@ export function InputBox({
   canCreateRuns?: boolean;
 }) {
   const { locale, t } = useI18n();
+  const researchModeEnabled = context.research_mode === true;
+  const researchMaxRounds =
+    typeof context.research_max_rounds === "number" &&
+    Number.isFinite(context.research_max_rounds)
+      ? Math.max(1, Math.min(20, Math.trunc(context.research_max_rounds)))
+      : 6;
   const [runInputMode, setRunInputMode] = useState<RunInputMode>("queue");
   const [runInputSending, setRunInputSending] = useState(false);
   const runInputInFlight = useRef(false);
@@ -3398,6 +3406,87 @@ export function InputBox({
                       )}
                     </PromptInputActionMenuItem>
                   </PromptInputActionMenu>
+                </DropdownMenuGroup>
+              </PromptInputActionMenuContent>
+            </PromptInputActionMenu>
+            <PromptInputActionMenu>
+              <PromptInputActionMenuTrigger
+                className={cn(
+                  "gap-1! px-2!",
+                  researchModeEnabled && "text-accent-foreground",
+                )}
+                disabled={composerLocked}
+                data-testid="research-mode-trigger"
+              >
+                <span className="text-xs font-normal">
+                  {locale.startsWith("zh") ? "证据研究" : "Evidence research"}
+                </span>
+              </PromptInputActionMenuTrigger>
+              <PromptInputActionMenuContent className="w-80">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel className="text-muted-foreground text-xs">
+                    {locale.startsWith("zh") ? "证据研究" : "Evidence research"}
+                  </DropdownMenuLabel>
+                  <div className="flex items-start justify-between gap-3 px-2 py-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium">
+                        {locale.startsWith("zh")
+                          ? "记录研究问题与证据缺口"
+                          : "Track research questions and evidence gaps"}
+                      </div>
+                      <div className="text-muted-foreground mt-1 text-xs leading-5">
+                        {locale.startsWith("zh")
+                          ? "并在联网预算内完成资料研究。"
+                          : "Complete source research within the web-call budget."}
+                      </div>
+                    </div>
+                    <Switch
+                      aria-label={
+                        locale.startsWith("zh") ? "证据研究" : "Evidence research"
+                      }
+                      checked={researchModeEnabled}
+                      data-testid="research-mode-switch"
+                      disabled={composerLocked}
+                      onCheckedChange={(checked) =>
+                        onContextChange?.({ research_mode: checked })
+                      }
+                    />
+                  </div>
+                  {researchModeEnabled && (
+                    <div className="flex items-center justify-between gap-3 px-2 py-2">
+                      <div>
+                        <div className="text-sm font-medium">
+                          {locale.startsWith("zh")
+                            ? "联网调用上限"
+                            : "Web-call limit"}
+                        </div>
+                        <div className="text-muted-foreground text-xs">
+                          {locale.startsWith("zh")
+                            ? "搜索或抓取一个网页各消耗一次。"
+                            : "Each search or fetched page uses one call."}
+                        </div>
+                      </div>
+                      <Input
+                        aria-label={
+                          locale.startsWith("zh")
+                            ? "联网调用上限"
+                            : "Web-call limit"
+                        }
+                        className="h-8 w-20"
+                        data-testid="research-max-rounds"
+                        disabled={composerLocked}
+                        min={1}
+                        max={20}
+                        onChange={(event) => {
+                          const value = Number(event.target.value);
+                          if (Number.isInteger(value) && value >= 1 && value <= 20)
+                            onContextChange?.({ research_max_rounds: value });
+                        }}
+                        type="number"
+                        value={researchMaxRounds}
+                      />
+                    </div>
+                  )}
                 </DropdownMenuGroup>
               </PromptInputActionMenuContent>
             </PromptInputActionMenu>
